@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import signal
+import socket
 import threading
 import time
 import uuid
@@ -36,7 +37,7 @@ LOCKED_UNTIL = 0.0
 SESSIONS: dict[str, float] = {}
 SESSION_TTL = 12 * 60 * 60
 
-app = FastAPI(title=APP_NAME, version="0.3.2")
+app = FastAPI(title=APP_NAME, version="0.3.4")
 BASE_DIR = Path(__file__).resolve().parent
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 
@@ -488,6 +489,47 @@ def activate_profile(profile_id: str, request: FastAPIRequest):
     config["active_profile"] = profile_id
     _save_config(config)
     return {"ok": True, "active_profile": profile_id}
+
+
+@app.get("/api/external-access")
+def external_access(request: FastAPIRequest):
+    config = _load_config()
+    _session(request, config)
+
+    # Determine the LAN-facing interface address without sending traffic.
+    lan_ip = None
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("8.8.8.8", 80))
+        lan_ip = probe.getsockname()[0]
+    except OSError:
+        try:
+            lan_ip = socket.gethostbyname(socket.gethostname())
+        except OSError:
+            lan_ip = "127.0.0.1"
+    finally:
+        probe.close()
+
+    port = request.url.port or (443 if request.url.scheme == "https" else 80)
+    scheme = request.url.scheme
+    address = f"{scheme}://{lan_ip}:{port}"
+
+    # Generate the QR code locally; no third-party QR service is contacted.
+    try:
+        import qrcode
+        from qrcode.image.svg import SvgPathImage
+        from io import BytesIO
+        qr = qrcode.QRCode(version=None, error_correction=qrcode.constants.ERROR_CORRECT_M,
+                           box_size=8, border=4)
+        qr.add_data(address)
+        qr.make(fit=True)
+        output = BytesIO()
+        qr.make_image(image_factory=SvgPathImage).save(output)
+        qr_svg = output.getvalue().decode("utf-8")
+    except Exception as exc:
+        raise HTTPException(500, f"Could not generate the access QR code: {exc}")
+
+    return {"ip": lan_ip, "port": port, "address": address, "qr_svg": qr_svg}
 
 
 @app.get("/api/settings")

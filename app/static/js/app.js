@@ -36,6 +36,7 @@
     $("switchProfileTop").title=state.profiles.length<2?"Add another IPTV profile to switch servers":"Switch to the next IPTV server";
     $("addProfileTop").classList.toggle("hidden",state.passwordConfigured&&!state.authenticated);
     $("settingsBtn").classList.toggle("hidden",state.passwordConfigured&&!state.authenticated);
+    $("aboutBtn").classList.toggle("hidden",state.passwordConfigured&&!state.authenticated);
     if(state.passwordConfigured&&!state.authenticated){showScreen("loginScreen");return;}
     if(!state.profiles.length){showScreen("setupScreen");return;}
     await refreshExpiryIfNeeded();renderProfileStatus();
@@ -269,6 +270,25 @@
     $("themeSelect").value=state.settings.theme||"dark";$("showExpiry").checked=state.settings.show_expiry!==false;$("newAppPassword").value="";$("passwordResult").textContent="";
     renderSettingsProfiles();$("settingsBackdrop").classList.remove("hidden");
   }
+  async function openExternalAccess(){
+    const backdrop=$("externalAccessBackdrop");
+    $("externalAccessIp").value="Loading…";
+    $("externalAccessUrl").value="Loading…";
+    $("externalAccessQr").removeAttribute("src");
+    $("externalAccessHint").textContent="Finding this device's local network address…";
+    backdrop.classList.remove("hidden");
+    try{
+      const data=await api("/api/external-access");
+      $("externalAccessIp").value=data.ip;
+      $("externalAccessUrl").value=data.address;
+      $("externalAccessQr").src=`data:image/svg+xml;charset=utf-8,${encodeURIComponent(data.qr_svg)}`;
+      $("externalAccessHint").textContent="Scan the QR code or enter the address on a device connected to the same Wi-Fi network.";
+    }catch(error){
+      $("externalAccessIp").value="Unavailable";
+      $("externalAccessUrl").value="Unavailable";
+      $("externalAccessHint").textContent=error.message;
+    }
+  }
   function renderSettingsProfiles(){
     const host=$("settingsProfiles");
     host.innerHTML=state.profiles.length?state.profiles.map(p=>`<div class="profile-row"><div class="profile-name">${escapeHtml(p.nickname)}${p.id===state.activeProfile?" <span style='color:var(--accent)'>(active)</span>":""}<small>${escapeHtml(p.method==="xtream"?"Xtream Codes":"M3U playlist")}${p.expiry?` · Expires ${escapeHtml(p.expiry)}`:""}</small></div><button class="secondary" data-action="switch" data-id="${p.id}">${p.id===state.activeProfile?"Selected":"Use"}</button><button class="secondary" data-action="edit" data-id="${p.id}">Edit</button><button class="secondary" data-action="delete" data-id="${p.id}">Remove</button></div>`).join(""):'<p class="muted small">No profiles configured.</p>';
@@ -314,7 +334,12 @@
   $("cancelProfileBtn").addEventListener("click",closeProfileModal);
   $("modalClose").addEventListener("click",closeProfileModal);
   $("settingsBtn").addEventListener("click",openSettings);
+  $("aboutBtn").addEventListener("click",()=>{openSettings();requestAnimationFrame(()=>$("aboutSection").scrollIntoView({behavior:"smooth",block:"center"}));});
   $("settingsClose").addEventListener("click",()=>$("settingsBackdrop").classList.add("hidden"));
+  $("externalAccessBtn").addEventListener("click",openExternalAccess);
+  $("externalAccessClose").addEventListener("click",()=>$("externalAccessBackdrop").classList.add("hidden"));
+  $("copyExternalAccess").addEventListener("click",async()=>{const value=$("externalAccessUrl").value;if(!value||value==="Unavailable"||value==="Loading…")return;try{await navigator.clipboard.writeText(value);toast("Access address copied");}catch{ $("externalAccessUrl").select();document.execCommand("copy");toast("Access address copied");}});
+  $("externalAccessBackdrop").addEventListener("click",e=>{if(e.target===$("externalAccessBackdrop"))$("externalAccessBackdrop").classList.add("hidden");});
   $("saveSettings").addEventListener("click",async()=>{try{await saveSettings();$("settingsBackdrop").classList.add("hidden");}catch(e){toast(e.message,true);}});
   $("setAppPassword").addEventListener("click",async()=>{const password=$("newAppPassword").value;if(password.length<8){$("passwordResult").textContent="Use at least 8 characters.";return;}try{await api("/api/password",{method:"POST",body:{password}});$("passwordResult").textContent="Application password saved.";state.passwordConfigured=true;$("newAppPassword").value="";toast("Application password updated");}catch(e){$("passwordResult").textContent=e.message;}});
   $("removeAppPassword").addEventListener("click",async()=>{const password=prompt("Enter the current application password to remove it (leave blank if none is configured):");if(password===null)return;try{await api("/api/password",{method:"DELETE",body:{password:password||" "}});state.passwordConfigured=false;$("passwordResult").textContent="Application password removed.";toast("Application password removed");}catch(e){$("passwordResult").textContent=e.message;}});

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -15,14 +16,36 @@ ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("LOCAL_IPTV_HOME", str(Path.home() / ".local-iptv"))).expanduser()
 PID_FILE = DATA_DIR / "server.pid"
 LOG_FILE = DATA_DIR / "server.log"
-HOST = os.environ.get("LOCAL_IPTV_HOST", "127.0.0.1")
+BIND_HOST = os.environ.get("LOCAL_IPTV_HOST", "0.0.0.0")
 PORT = int(os.environ.get("LOCAL_IPTV_PORT", "8766"))
-BASE_URL = f"http://{HOST}:{PORT}"
+LOCAL_URL = f"http://127.0.0.1:{PORT}"
+
+
+def get_lan_ip() -> str | None:
+    """Return the preferred outbound IPv4 address without sending application data."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("192.0.2.1", 80))  # UDP connect only selects a route.
+        address = sock.getsockname()[0]
+        return address if not address.startswith("127.") else None
+    except OSError:
+        return None
+    finally:
+        sock.close()
+
+
+def print_access_urls() -> None:
+    print(f"This computer: {LOCAL_URL}")
+    lan_ip = get_lan_ip()
+    if lan_ip:
+        print(f"Other devices on the same Wi-Fi: http://{lan_ip}:{PORT}")
+    else:
+        print("LAN address could not be detected. Check the computer's Wi-Fi IPv4 address.")
 
 
 def health(timeout: float = 1.0) -> bool:
     try:
-        req = urllib.request.Request(f"{BASE_URL}/api/health", headers={"User-Agent": "LocalIPTVLauncher/1.0"})
+        req = urllib.request.Request(f"{LOCAL_URL}/api/health", headers={"User-Agent": "LocalIPTVLauncher/1.0"})
         with urllib.request.urlopen(req, timeout=timeout) as response:
             payload = json.loads(response.read().decode("utf-8"))
             return response.status == 200 and payload.get("status") == "ok"
@@ -70,12 +93,13 @@ def clear_pid() -> None:
 def status() -> int:
     pid = read_pid()
     if health():
-        print(f"Local IPTV is running at {BASE_URL}")
+        print("Local IPTV is running.")
+        print_access_urls()
         if pid:
             print(f"PID: {pid}")
         return 0
     if pid and process_exists(pid):
-        print(f"A process (PID {pid}) is recorded, but Local IPTV is not responding at {BASE_URL}.")
+        print(f"A process (PID {pid}) is recorded, but Local IPTV is not responding at {LOCAL_URL}.")
         print(f"Check log: {LOG_FILE}")
         return 1
     clear_pid()
@@ -86,8 +110,9 @@ def status() -> int:
 def start() -> int:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     if health():
-        print(f"Local IPTV is already running at {BASE_URL}")
-        webbrowser.open(BASE_URL)
+        print("Local IPTV is already running.")
+        print_access_urls()
+        webbrowser.open(LOCAL_URL)
         return 0
 
     old_pid = read_pid()
@@ -116,10 +141,11 @@ def start() -> int:
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
         if health(timeout=1):
-            print(f"Local IPTV started at {BASE_URL}")
+            print("Local IPTV started.")
+            print_access_urls()
             print(f"PID: {child.pid}")
             print(f"Log: {LOG_FILE}")
-            webbrowser.open(BASE_URL)
+            webbrowser.open(LOCAL_URL)
             return 0
         if child.poll() is not None:
             clear_pid()
