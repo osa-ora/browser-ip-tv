@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Local IPTV</title>
-  <link rel="stylesheet" href="/static/css/app.css?v=0.3.4">
+  <link rel="stylesheet" href="/static/css/app.css?v=0.3.6">
 </head>
 <body>
   <div id="app">
@@ -12,6 +12,7 @@
       <div class="brand-left"><a class="brand" href="#" id="brandHome"><span class="brand-mark">▶</span><span>LOCAL<span class="brand-accent">IPTV</span></span></a><button class="icon-btn about-nav-btn" id="aboutBtn" type="button" title="About" aria-label="About">ⓘ</button></div>
       <div class="top-actions">
         <span id="profileStatus" class="profile-status"></span>
+        <button class="icon-btn" id="refreshContentBtn" title="Refresh provider content" aria-label="Refresh provider content">↻</button>
         <button class="icon-btn" id="switchProfileTop" title="Switch IPTV server (requires multiple profiles)" aria-label="Switch IPTV server" disabled>⇄</button>
         <button class="icon-btn" id="addProfileTop" title="Add IPTV profile" aria-label="Add IPTV profile">＋</button>
         <button class="icon-btn" id="settingsBtn" title="Settings" aria-label="Settings">⚙</button>
@@ -75,7 +76,7 @@
           <section class="settings-group"><h3>Home screen</h3><p class="muted small">Drag the sections on the home screen to change their order.</p><label class="check-row"><input id="showExpiry" type="checkbox"> Show subscription expiry when available</label></section>
           <section class="settings-group"><h3>Application password</h3><p class="muted small">Optional. Use at least 8 characters. Three failed attempts trigger a five-minute temporary lockout. No inactivity lock is used.</p><label>New password<input id="newAppPassword" type="password" minlength="8" autocomplete="new-password" placeholder="At least 8 characters"></label><div class="form-actions"><button class="primary" id="setAppPassword">Set / update password</button><button class="secondary" id="removeAppPassword">Remove password</button></div><p id="passwordResult" class="form-result"></p></section>
           <section class="settings-group"><h3>Profiles</h3><div id="settingsProfiles"></div></section>
-          <section class="settings-group" id="aboutSection"><h3>About</h3><p class="muted small">Local IPTV · Version 0.3.4<br>Local-first browser IPTV client. Provider content and subscription are supplied by your IPTV service.</p><button type="button" class="secondary" id="externalAccessBtn">External access</button></section>
+          <section class="settings-group" id="aboutSection"><h3>About</h3><p class="muted small">Local IPTV · Version 0.3.8<br>Local-first browser IPTV client. Provider content and subscription are supplied by your IPTV service.</p><button type="button" class="secondary" id="externalAccessBtn">External access</button></section>
           <div class="form-actions end"><button class="primary" id="saveSettings">Save settings</button></div>
         </div>
       </section>
@@ -91,8 +92,15 @@
         <p id="externalAccessHint" class="muted small">Your computer and the other device must be connected to the same local network.</p>
       </section>
     </div>
+    <div id="refreshConfirmBackdrop" class="modal-backdrop hidden">
+      <section class="modal confirm-modal" role="dialog" aria-modal="true" aria-labelledby="refreshConfirmTitle">
+        <div class="modal-head"><div><p class="eyebrow">CONTENT UPDATE</p><h2 id="refreshConfirmTitle">Refresh your IPTV content?</h2></div><button id="refreshConfirmClose" class="icon-btn" aria-label="Close dialog">×</button></div>
+        <p class="muted">This will contact your IPTV provider and reload Live TV, Movies, Series and Favorites. It may take a little while depending on your provider.</p>
+        <div class="form-actions end"><button type="button" class="secondary" id="refreshCancel">Cancel</button><button type="button" class="primary" id="refreshConfirm">Refresh content</button></div>
+      </section>
+    </div>
     <div id="toast" class="toast hidden" role="status"></div>
   </div>
-  <script src="/static/js/app.js?v=0.3.4"></script>
+  <script src="/static/js/app.js?v=0.3.8"></script>
 </body>
 </html>

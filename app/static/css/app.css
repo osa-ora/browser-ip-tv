@@ -30,3 +30,14 @@
 
 /* About shortcut in the left side of the top bar */
 .brand-left{display:flex;align-items:center;gap:14px;min-width:0}.about-nav-btn{width:34px;height:34px;font-size:18px;border-radius:10px}
+#refreshContentBtn.is-spinning{animation:iptv-refresh-spin .8s linear infinite;pointer-events:none}@keyframes iptv-refresh-spin{to{transform:rotate(360deg)}}.confirm-modal{width:min(100%,500px)}.confirm-modal>p{line-height:1.7;margin:0 0 24px}
+
+/* Profile editor must sit above Settings when launched from its Profiles section. */
+#modalBackdrop{z-index:30}
+
+/* Profile editor is portalled to body and must overlay Settings on every browser. */
+#modalBackdrop{z-index:1000!important}
+#settingsBackdrop{z-index:100!important}
+
+/* External access is portalled to body and must always cover Settings. */
+#externalAccessBackdrop{z-index:1100!important}

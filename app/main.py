@@ -12,6 +12,7 @@ import socket
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urljoin, urlparse
@@ -29,15 +30,15 @@ CONFIG_FILE = DATA_DIR / "config.me"
 KEY_FILE = DATA_DIR / "key.me"
 STATE_FILE = DATA_DIR / "state.me"
 CATALOG_CACHE_DIR = DATA_DIR / "cache"
-CATALOG_TTL_SECONDS = 24 * 60 * 60
-MAX_RESPONSE = 32 * 1024 * 1024
+CATALOG_TTL_SECONDS = 7 * 24 * 60 * 60
+MAX_RESPONSE = 256 * 1024 * 1024  # Allow large Xtream catalog responses and M3U playlists.
 LOCK = threading.RLock()
 FAILED_ATTEMPTS = 0
 LOCKED_UNTIL = 0.0
 SESSIONS: dict[str, float] = {}
 SESSION_TTL = 12 * 60 * 60
 
-app = FastAPI(title=APP_NAME, version="0.3.4")
+app = FastAPI(title=APP_NAME, version="0.3.7")
 BASE_DIR = Path(__file__).resolve().parent
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 
@@ -154,7 +155,7 @@ def _write_catalog_cache(profile_id: str, media_type: str, catalog: dict[str, An
 
 
 def _safe_profile(profile: dict[str, Any]) -> dict[str, Any]:
-    return {k: profile.get(k) for k in ("id", "nickname", "method", "url", "username", "expiry", "status")
+    return {k: profile.get(k) for k in ("id", "nickname", "method", "url", "username", "expiry", "expiry_checked_at", "status")
             if profile.get(k) is not None}
 
 
@@ -252,6 +253,7 @@ class ProfilePayload(BaseModel):
     username: str = Field(default="", max_length=512)
     password: str = Field(default="", max_length=512)
     playlist_url: str = Field(default="", max_length=2048)
+    profile_id: str | None = Field(default=None, max_length=128)
 
 
 class FavoritePayload(BaseModel):
@@ -383,15 +385,30 @@ def test_profile(payload: ProfilePayload, request: FastAPIRequest):
     _session(request, config)
     if payload.method == "xtream":
         base = _provider_url(payload.url)
-        if not payload.username or not payload.password:
+        saved_profile = next((p for p in config.get("profiles", []) if p.get("id") == payload.profile_id), None) if payload.profile_id else None
+        username = payload.username.strip() or (saved_profile.get("username", "") if saved_profile else "")
+        password = payload.password or (saved_profile.get("password", "") if saved_profile else "")
+        if not username or not password:
             raise HTTPException(400, "Xtream requires username and password")
-        profile = {"url": base, "username": payload.username, "password": payload.password}
+        profile = {"url": base, "username": username, "password": password}
         result = _xtream_api(profile)
         user_info = result.get("user_info", {}) if isinstance(result, dict) else {}
         if not user_info or str(user_info.get("auth", "1")) == "0":
             raise HTTPException(400, "Provider did not authenticate these credentials")
-        expiry = user_info.get("exp_date")
-        return {"ok": True, "expiry": _expiry(expiry), "message": "Connection successful"}
+        expiry = _expiry(user_info.get("exp_date"))
+        # A successful test of an existing profile is also an authoritative
+        # subscription refresh, so persist the result rather than only showing it.
+        if payload.profile_id:
+            saved = next((p for p in config.get("profiles", []) if p.get("id") == payload.profile_id), None)
+            if (saved and saved.get("method") == "xtream"
+                    and saved.get("url", "").rstrip("/") == base.rstrip("/")
+                    and saved.get("username", "") == username
+                    and saved.get("password", "") == password):
+                saved["expiry"] = expiry
+                saved["expiry_checked_at"] = int(time.time())
+                saved["status"] = str(user_info.get("status") or "unknown")
+                _save_config(config)
+        return {"ok": True, "expiry": expiry, "message": "Connection successful"}
     _provider_url(payload.playlist_url or payload.url)
     temporary = {"url": payload.url, "playlist_url": payload.playlist_url or payload.url}
     catalog = _m3u_catalog(temporary)
@@ -399,12 +416,31 @@ def test_profile(payload: ProfilePayload, request: FastAPIRequest):
 
 
 def _expiry(value: Any) -> str | None:
+    """Normalize common Xtream expiry representations to an ISO calendar date."""
+    if value is None or value == "":
+        return None
     try:
-        n = int(value)
-        if n <= 0:
+        raw = str(value).strip()
+        if not raw or raw.lower() in {"null", "none", "unlimited", "never"}:
             return None
-        return time.strftime("%Y-%m-%d", time.localtime(n))
-    except (TypeError, ValueError, OverflowError):
+        # Xtream normally returns Unix seconds; some panels serialize milliseconds.
+        if re.fullmatch(r"\d+(?:\.\d+)?", raw):
+            stamp = float(raw)
+            if stamp <= 0:
+                return None
+            if stamp > 100_000_000_000:
+                stamp /= 1000
+            return datetime.fromtimestamp(stamp, timezone.utc).date().isoformat()
+        # Also accept an ISO date or datetime returned by non-standard panels.
+        normalized = raw.replace("Z", "+00:00")
+        try:
+            parsed = datetime.fromisoformat(normalized)
+        except ValueError:
+            return datetime.strptime(raw[:10], "%Y-%m-%d").date().isoformat()
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(timezone.utc)
+        return parsed.date().isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
         return None
 
 
@@ -421,13 +457,13 @@ def add_profile(payload: ProfilePayload, request: FastAPIRequest):
             raise HTTPException(400, "Xtream requires username and password")
         profile = {"id": uuid.uuid4().hex, "nickname": nickname, "method": "xtream",
                    "url": payload.url.rstrip("/"), "username": payload.username, "password": payload.password,
-                   "status": "configured", "expiry": None}
+                   "status": "configured", "expiry": None, "expiry_checked_at": None}
     else:
         playlist = payload.playlist_url.strip() or payload.url.strip()
         _provider_url(playlist)
         profile = {"id": uuid.uuid4().hex, "nickname": nickname, "method": "m3u",
                    "url": playlist, "playlist_url": playlist, "username": "", "password": "",
-                   "status": "configured", "expiry": None}
+                   "status": "configured", "expiry": None, "expiry_checked_at": None}
     config.setdefault("profiles", []).append(profile)
     if not config.get("active_profile"):
         config["active_profile"] = profile["id"]
@@ -450,13 +486,22 @@ def update_profile(profile_id: str, payload: ProfileUpdatePayload, request: Fast
         password = payload.password or old.get("password", "")
         if not username or not password:
             raise HTTPException(400, "Xtream requires username and password")
+        # Always query the provider when saving an Xtream profile. This prevents
+        # the previous account's cached expiry from surviving credential changes
+        # and also refreshes unchanged credentials when the subscription renews.
+        fresh = _xtream_api({"url": payload.url.rstrip("/"), "username": username, "password": password})
+        user_info = fresh.get("user_info", {}) if isinstance(fresh, dict) else {}
+        if not user_info or str(user_info.get("auth", "1")) == "0":
+            raise HTTPException(400, "Provider did not authenticate these credentials")
         new = {"id": profile_id, "nickname": nickname, "method": "xtream", "url": payload.url.rstrip("/"),
-               "username": username, "password": password, "status": "configured", "expiry": old.get("expiry")}
+               "username": username, "password": password, "status": str(user_info.get("status") or "unknown"),
+               "expiry": _expiry(user_info.get("exp_date")),
+               "expiry_checked_at": int(time.time())}
     else:
         playlist = payload.playlist_url.strip() or payload.url.strip()
         _provider_url(playlist)
         new = {"id": profile_id, "nickname": nickname, "method": "m3u", "url": playlist,
-               "playlist_url": playlist, "username": "", "password": "", "status": "configured", "expiry": None}
+               "playlist_url": playlist, "username": "", "password": "", "status": "configured", "expiry": None, "expiry_checked_at": None}
     config["profiles"] = [new if p["id"] == profile_id else p for p in config["profiles"]]
     for media_type in ("live", "movies", "series"):
         try: _cache_file(profile_id, media_type).unlink(missing_ok=True)
@@ -734,7 +779,10 @@ def refresh_profile(request: FastAPIRequest):
     if profile["method"] == "xtream":
         data = _xtream_api(profile)
         info = data.get("user_info", {}) if isinstance(data, dict) else {}
+        if not info or str(info.get("auth", "1")) == "0":
+            raise HTTPException(502, "Provider did not return valid subscription information")
         profile["expiry"] = _expiry(info.get("exp_date"))
+        profile["expiry_checked_at"] = int(time.time())
         profile["status"] = str(info.get("status") or "unknown")
         _save_config(config)
         return {"profile": _safe_profile(profile)}

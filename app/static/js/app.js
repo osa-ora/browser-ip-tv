@@ -1,6 +1,6 @@
 (() => {
   const $ = (id) => document.getElementById(id);
-  const state = {passwordConfigured:false, authenticated:false, profiles:[], activeProfile:null, settings:{theme:"dark",home_order:["continue","movies","series","live"],show_expiry:true}, mediaType:"live", categories:[], items:[], catalogItems:[], catalogByType:{live:[],movies:[],series:[]}, favoritesByType:{live:[],movies:[],series:[]}, categoryId:null, currentItem:null, currentStreamUrl:null, currentNavigation:null, recent:[], dismissedRecent:new Set(), lastRecentSave:0, resumeOnMetadata:null, movieFallbackTried:false, expiryRefreshAttempted:new Set(), expandedSeasons:new Set(), seasonTreeSeriesId:null};
+  const state = {passwordConfigured:false, authenticated:false, profiles:[], activeProfile:null, settings:{theme:"dark",home_order:["continue","movies","series","live"],show_expiry:true}, mediaType:"live", categories:[], items:[], catalogItems:[], catalogByType:{live:[],movies:[],series:[]}, catalogLoadedProfile:null, favoritesLoadedProfile:null, homeLoading:false, favoritesByType:{live:[],movies:[],series:[]}, categoryId:null, currentItem:null, currentStreamUrl:null, currentNavigation:null, recent:[], dismissedRecent:new Set(), lastRecentSave:0, resumeOnMetadata:null, movieFallbackTried:false, expiryRefreshAttempted:new Set(), expandedSeasons:new Set(), seasonTreeSeriesId:null};
   const sectionMeta = {
     continue:{title:"Continue Watching", subtitle:"Pick up where you left off", icon:"◷"},
     movies:{title:"Movies", subtitle:"Feature films and favorites", icon:"▣"},
@@ -30,7 +30,7 @@
   function card(item,type,clickable=true,options={}){const id=item.stream_id??item.series_id??item.id??item.stream_url??getName(item);const fav=isFavorite(item,type);return `<article class="media-card ${options.showRemove?"continue-card":""}" tabindex="0" role="button" data-item-id="${escapeHtml(id)}" data-type="${type}">${poster(item,type)}${type==="series"&&isEpisode(item)?"":`<button type="button" class="favorite-toggle ${fav?"is-favorite":""}" title="${fav?"Remove from favorites":"Add to favorites"}" aria-label="${fav?"Remove from favorites":"Add to favorites"}" data-favorite-id="${escapeHtml(id)}" data-favorite-type="${type}">${fav?"♥":"⋮"}</button>`}${options.showRemove?`<button type="button" class="remove-recent" title="Remove from Continue Watching" aria-label="Remove from Continue Watching" data-remove-recent-id="${escapeHtml(id)}" data-remove-recent-type="${type}">×</button>`:""}<div class="card-info"><div class="card-title">${escapeHtml(getName(item))}</div><div class="card-subtitle">${escapeHtml(item.category_name||item.genre||item.year|| (type==="live"?"Live channel":""))}</div></div></article>`;}
   async function refreshState(){
     const data=await api("/api/state");
-    state.passwordConfigured=data.password_configured;state.authenticated=data.authenticated;state.profiles=data.profiles||[];state.activeProfile=data.active_profile;state.settings={...state.settings,...(data.settings||{})};setTheme(state.settings.theme);
+    state.passwordConfigured=data.password_configured;state.authenticated=data.authenticated;state.profiles=data.profiles||[];const previousProfile=state.activeProfile;state.activeProfile=data.active_profile;if(previousProfile!==state.activeProfile){state.catalogLoadedProfile=null;state.favoritesLoadedProfile=null;state.catalogByType={live:[],movies:[],series:[]};state.favoritesByType={live:[],movies:[],series:[]};}state.settings={...state.settings,...(data.settings||{})};setTheme(state.settings.theme);
     renderProfileStatus();
     $("switchProfileTop").disabled=state.profiles.length<2 || (state.passwordConfigured&&!state.authenticated);
     $("switchProfileTop").title=state.profiles.length<2?"Add another IPTV profile to switch servers":"Switch to the next IPTV server";
@@ -50,7 +50,9 @@
   }
   async function refreshExpiryIfNeeded(){
     const profile=activeProfile();
-    if(!state.settings.show_expiry||!profile||profile.method!=="xtream"||profile.expiry||state.expiryRefreshAttempted.has(profile.id))return;
+    const checkedAt=Number(profile?.expiry_checked_at||0);
+    const refreshDue=!checkedAt || (Date.now()/1000-checkedAt)>24*60*60;
+    if(!state.settings.show_expiry||!profile||profile.method!=="xtream"||!refreshDue||state.expiryRefreshAttempted.has(profile.id))return;
     state.expiryRefreshAttempted.add(profile.id);
     try{
       const data=await api("/api/profile/refresh",{method:"POST"});
@@ -58,22 +60,62 @@
     }catch{}
   }
   async function loadProfiles(){const data=await api("/api/profiles");state.profiles=data.profiles||[];state.activeProfile=data.active_profile;}
-  async function renderHome(){
-    const host=$("homeSections");host.innerHTML="";
-    for(const key of state.settings.home_order||["continue","movies","series","live"]){
-      const section=document.createElement("section");section.className="home-section draggable";section.draggable=true;section.dataset.section=key;
-      section.innerHTML=`<div class="section-head"><div><h2 style="display:inline">${sectionMeta[key].title}</h2><span class="section-sub">${sectionMeta[key].subtitle}</span></div><span class="section-actions">⠿ Drag to reorder</span></div><div class="media-row" id="row-${key}"><div class="empty-state">Loading…</div></div>`;
-      host.appendChild(section);
-      if(key==="continue"){renderContinue($(`row-${key}`));continue;}
-      try{
-        const [data,favData]=await Promise.all([api(`/api/catalog/${key}?profile_id=${encodeURIComponent(state.activeProfile)}`),api(`/api/favorites/${key}?profile_id=${encodeURIComponent(state.activeProfile)}`)]);
-        state.favoritesByType[key]=(favData.items||[]).filter(i=>key!=="series"||!isEpisode(i));state.catalogByType[key]=data.items||[];
-        const homeItems=["live","movies","series"].includes(key)&&state.favoritesByType[key].length?state.favoritesByType[key]:data.items||[];
-        const items=homeItems.slice(0,5);
-        $(`row-${key}`).innerHTML=items.length?items.map(i=>card(i,key)).join(""):`<div class="empty-state">No ${key==="live"?"channels":key} returned by this provider.</div>`;
-      }catch(e){$(`row-${key}`).innerHTML=`<div class="empty-state">${escapeHtml(e.message)}</div>`;}
+  function renderHomeRows(){
+    for(const key of ["live","movies","series"]){
+      const row=$(`row-${key}`);if(!row)continue;
+      if(state.catalogLoadedProfile!==state.activeProfile){row.innerHTML='<div class="empty-state">Loading your library…</div>';continue;}
+      const data=state.catalogByType[key]||[];
+      const favorites=state.favoritesByType[key]||[];
+      const homeItems=favorites.length?favorites:data;
+      const items=homeItems.slice(0,5);
+      row.innerHTML=items.length?items.map(i=>card(i,key)).join(""):`<div class="empty-state">No ${key==="live"?"channels":key} returned by this provider.</div>`;
     }
-    wireDragAndDrop();
+    const continueRow=$("row-continue");if(continueRow)renderContinue(continueRow);
+  }
+  async function loadHomeContent(force=false){
+    const profile=state.activeProfile;if(!profile)return;
+    if(state.homeLoading&&!force)return;
+    state.homeLoading=true;
+    const types=["live","movies","series"];
+    try{
+      await Promise.all(types.map(async key=>{
+        const shouldFetch=force||state.catalogLoadedProfile!==profile;
+        const shouldFetchFav=force||state.favoritesLoadedProfile!==profile;
+        if(!shouldFetch&&!shouldFetchFav)return;
+        const qs=`profile_id=${encodeURIComponent(profile)}`;
+        const [data,favData]=await Promise.all([
+          shouldFetch?api(`/api/catalog/${key}?${qs}${force?"&refresh=true":""}`):Promise.resolve(null),
+          shouldFetchFav?api(`/api/favorites/${key}?${qs}`):Promise.resolve(null)
+        ]);
+        if(data)state.catalogByType[key]=data.items||[];
+        if(favData)state.favoritesByType[key]=(favData.items||[]).filter(i=>key!=="series"||!isEpisode(i));
+      }));
+      state.catalogLoadedProfile=profile;state.favoritesLoadedProfile=profile;
+      renderHomeRows();
+    }finally{state.homeLoading=false;}
+  }
+  async function renderHome(options={}){
+    const host=$("homeSections");
+    const order=[...new Set((state.settings.home_order||["continue","movies","series","live"]).filter(k=>sectionMeta[k]))];
+    host.innerHTML="";
+    for(const key of order){
+      const section=document.createElement("section");section.className="home-section draggable";section.draggable=true;section.dataset.section=key;
+      section.innerHTML=`<div class="section-head"><div><h2 style="display:inline">${sectionMeta[key].title}</h2><span class="section-sub">${sectionMeta[key].subtitle}</span></div><span class="section-actions">⠿ Drag to reorder</span></div><div class="media-row" id="row-${key}"></div>`;
+      host.appendChild(section);
+    }
+    renderHomeRows();wireDragAndDrop();
+    if(options.force){
+      for(const key of ["live","movies","series"]){state.catalogByType[key]=[];state.favoritesByType[key]=[];}
+      renderHomeRows();
+    }
+    try{await loadHomeContent(!!options.force);}
+    catch(e){toast(`Unable to load provider content: ${e.message}`,true);}
+  }
+  async function confirmRefreshContent(){
+    const backdrop=$("refreshConfirmBackdrop");backdrop.classList.add("hidden");
+    const button=$("refreshContentBtn");button.disabled=true;button.classList.add("is-spinning");
+    try{await renderHome({force:true});toast("IPTV content refreshed");}
+    finally{button.disabled=false;button.classList.remove("is-spinning");}
   }
   async function loadRecent(){
     const data=await api(`/api/recent?profile_id=${encodeURIComponent(state.activeProfile)}`);
@@ -251,12 +293,40 @@
     }).join("");
   }
   function attachVideo(url,hls){const video=$("videoPlayer");if(video._playbackTimer)clearTimeout(video._playbackTimer);$("playerMessage").classList.add("hidden");if(hls&&window.Hls&&window.Hls.isSupported()){if(video._hls)video._hls.destroy();video._hls=new window.Hls({enableWorker:true,lowLatencyMode:false});video._hls.on(window.Hls.Events.ERROR,(_event,data)=>{if(data.fatal){showPlayerError(data.type==="networkError"?"The provider did not deliver the stream. Check the URL, credentials, or provider availability.":"The browser could not decode this stream format.");video._hls.destroy();video._hls=null;}});video._hls.loadSource(url);video._hls.attachMedia(video);video.play().catch(()=>{});}else{video.src=url;video.play().catch(()=>{});}}
-  async function toggleFavorite(item,type){if(type==="series"&&isEpisode(item)){toast("Favorite the series itself, not an individual episode.",true);return;}try{const d=await api("/api/favorites",{method:"POST",body:{profile_id:state.activeProfile,media_type:type,item}});state.favoritesByType[type]=d.items||[];if(state.categoryId==="__favorites__")state.items=state.favoritesByType[type].slice();renderTree();renderItems();if(!$("homeScreen").classList.contains("hidden"))await renderHome();if(!$("playerScreen").classList.contains("hidden"))renderPlayerTree(state.currentItem);toast(d.favorited?"Added to favorites":"Removed from favorites");}catch(e){toast(e.message,true);}}
+  async function toggleFavorite(item,type){
+    if(type==="series"&&isEpisode(item)){toast("Favorite the series itself, not an individual episode.",true);return;}
+    try{
+      const d=await api("/api/favorites",{method:"POST",body:{profile_id:state.activeProfile,media_type:type,item}});
+      state.favoritesByType[type]=(d.items||[]).filter(i=>type!=="series"||!isEpisode(i));
+
+      // Update only the visible area affected by the favorite change. In particular,
+      // do not call renderHome(): it reloads every catalog from the provider.
+      if(!$("browserScreen").classList.contains("hidden") && state.mediaType===type){
+        if(state.categoryId==="__favorites__")state.items=state.favoritesByType[type].slice();
+        renderTree();
+        renderItems();
+      }
+      if(!$("homeScreen").classList.contains("hidden") && ["live","movies","series"].includes(type)){
+        const row=$("row-"+type);
+        if(row){
+          const homeItems=state.favoritesByType[type].length?state.favoritesByType[type]:state.catalogByType[type]||[];
+          const items=homeItems.slice(0,5);
+          row.innerHTML=items.length?items.map(i=>card(i,type)).join(""):`<div class="empty-state">No ${type==="live"?"channels":type} returned by this provider.</div>`;
+        }
+      }
+      if(!$("playerScreen").classList.contains("hidden") && state.playerType===type)renderPlayerTree(state.currentItem);
+      toast(d.favorited?"Added to favorites":"Removed from favorites");
+    }catch(e){toast(e.message,true);}
+  }
   function showPlayerError(message){$("playerMessage").textContent=message;$("playerMessage").classList.remove("hidden");}
   function openProfileModal(profile=null){
+    // Keep the editor outside any application/Settings stacking context.
+    // Appending to body makes its overlay reliably sit above the Settings dialog.
+    if($("modalBackdrop").parentElement!==document.body)document.body.appendChild($("modalBackdrop"));
+    $("modalBackdrop").style.zIndex="1000";
     $("profileForm").reset();$("editingProfileId").value=profile?.id||"";$("modalTitle").textContent=profile?"Edit IPTV profile":"Add IPTV profile";$("saveProfileBtn").textContent=profile?"Save changes":"Save profile";
     if(profile){$("profileNickname").value=profile.nickname;$("profileMethod").value=profile.method;$("serverUrl").value=profile.url||"";$("profileUsername").value=profile.username||"";$("profilePassword").value="";}
-    $("testResult").textContent="";syncMethodFields();$("modalBackdrop").classList.remove("hidden");$("profileNickname").focus();
+    $("testResult").textContent="";syncMethodFields();$("modalBackdrop").classList.remove("hidden");requestAnimationFrame(()=>$("profileNickname").focus());
   }
   function syncMethodFields(){
     const m=$("profileMethod").value;const xtream=m==="xtream";
@@ -272,6 +342,12 @@
   }
   async function openExternalAccess(){
     const backdrop=$("externalAccessBackdrop");
+    // Portal this dialog to <body>, just like the profile editor. This avoids
+    // stacking-context/overflow constraints from the Settings modal and app shell.
+    if(backdrop.parentElement!==document.body)document.body.appendChild(backdrop);
+    backdrop.style.position="fixed";
+    backdrop.style.inset="0";
+    backdrop.style.zIndex="1100";
     $("externalAccessIp").value="Loading…";
     $("externalAccessUrl").value="Loading…";
     $("externalAccessQr").removeAttribute("src");
@@ -300,7 +376,7 @@
     if(state.settings.show_expiry&&!wasShowingExpiry&&activeProfile())state.expiryRefreshAttempted.delete(activeProfile().id);
     await refreshExpiryIfNeeded();renderProfileStatus();
     if(showToast)toast("Settings saved");
-    if(!$("homeScreen").classList.contains("hidden"))await renderHome();
+    if(!$("homeScreen").classList.contains("hidden")){renderHomeRows();}
   }
   async function handleProfileSubmit(e){
     e.preventDefault();
@@ -309,13 +385,13 @@
     try{
       const result=await api(id?`/api/profiles/${id}`:"/api/profiles",{method:id?"PUT":"POST",body:payload});
       if(!id&&result.profile)state.activeProfile=state.activeProfile||result.profile.id;
-      await loadProfiles();closeProfileModal();await refreshState();toast(id?"Profile updated":"Profile saved");
+      await loadProfiles();state.catalogLoadedProfile=null;state.favoritesLoadedProfile=null;state.expiryRefreshAttempted.delete(state.activeProfile);closeProfileModal();await refreshState();toast(id?"Profile updated":"Profile saved");
     }catch(err){$("testResult").textContent=err.message;$("testResult").style.color="var(--danger)";}
   }
   async function testProfile(){
-    const payload={nickname:$("profileNickname").value.trim()||"Test",method:$("profileMethod").value,url:$("serverUrl").value.trim(),playlist_url:$("serverUrl").value.trim(),username:$("profileUsername").value.trim(),password:$("profilePassword").value};
+    const payload={profile_id:$("editingProfileId").value||null,nickname:$("profileNickname").value.trim()||"Test",method:$("profileMethod").value,url:$("serverUrl").value.trim(),playlist_url:$("serverUrl").value.trim(),username:$("profileUsername").value.trim(),password:$("profilePassword").value};
     $("testResult").textContent="Testing…";$("testResult").style.color="var(--muted)";
-    try{const d=await api("/api/profiles/test",{method:"POST",body:payload});$("testResult").textContent=d.message+(d.expiry?` · Expires ${d.expiry}`:"");$("testResult").style.color="var(--accent)";}
+    try{const d=await api("/api/profiles/test",{method:"POST",body:payload});$("testResult").textContent=d.message+(d.expiry?` · Expires ${d.expiry}`:" · No expiry date returned by provider");$("testResult").style.color="var(--accent)";if(payload.profile_id){await loadProfiles();renderSettingsProfiles();renderProfileStatus();}}
     catch(e){$("testResult").textContent=e.message;$("testResult").style.color="var(--danger)";}
   }
   $("loginForm").addEventListener("submit",async e=>{e.preventDefault();$("loginError").textContent="";try{await api("/api/login",{method:"POST",body:{password:$("loginPassword").value}});$("loginPassword").value="";await refreshState();}catch(err){$("loginError").textContent=err.message;}});
@@ -334,6 +410,12 @@
   $("cancelProfileBtn").addEventListener("click",closeProfileModal);
   $("modalClose").addEventListener("click",closeProfileModal);
   $("settingsBtn").addEventListener("click",openSettings);
+  const closeRefreshDialog=()=>$("refreshConfirmBackdrop").classList.add("hidden");
+  $("refreshContentBtn").addEventListener("click",()=>$("refreshConfirmBackdrop").classList.remove("hidden"));
+  $("refreshConfirm").addEventListener("click",confirmRefreshContent);
+  $("refreshCancel").addEventListener("click",closeRefreshDialog);
+  $("refreshConfirmClose").addEventListener("click",closeRefreshDialog);
+  $("refreshConfirmBackdrop").addEventListener("click",e=>{if(e.target===$("refreshConfirmBackdrop"))closeRefreshDialog();});
   $("aboutBtn").addEventListener("click",()=>{openSettings();requestAnimationFrame(()=>$("aboutSection").scrollIntoView({behavior:"smooth",block:"center"}));});
   $("settingsClose").addEventListener("click",()=>$("settingsBackdrop").classList.add("hidden"));
   $("externalAccessBtn").addEventListener("click",openExternalAccess);
